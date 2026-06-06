@@ -1,0 +1,178 @@
+import numpy as np
+import matplotlib.pyplot as plt
+import matplotlib.animation as animation
+import matplotlib.gridspec as gridspec
+import networkx as nx
+from datetime import datetime
+
+# --- 1. SİMÜLASYON PARAMETRELERİ ---
+AREA_SIZE = 1000.0  
+BOLGE_ISMI = "Suruç Ovası, Şanlıurfa"
+ENLEM = 36.9500
+BOYLAM = 38.4100
+
+nodes = {}
+log_listesi = [] # Logları tutacağımız hafıza
+
+# Gateway (ID: 1)
+nodes[1] = {'pos': (AREA_SIZE/2, AREA_SIZE/2), 'type': 'Gateway', 'battery': 100.0, 'val': 0, 'active': True}
+
+# Manuel Eklenen Sensörler
+nodes[2] = {'pos': (150, 150), 'type': 'Basinç', 'battery': 100.0, 'val': 0, 'active': True}
+nodes[3] = {'pos': (850, 850), 'type': 'Sicaklik', 'battery': 100.0, 'val': 0, 'active': True}
+nodes[4] = {'pos': (150, 850), 'type': 'Nem', 'battery': 100.0, 'val': 0, 'active': True}
+
+# Poisson ile Rastgele Sensörler
+num_random_nodes = min(np.random.poisson(16), 16)
+sensor_types = ['Işik', 'Toprak Nemi', 'Rüzgar', 'Genel']
+
+for i in range(5, 5 + num_random_nodes):
+    rx = np.random.uniform(0, AREA_SIZE)
+    ry = np.random.uniform(0, AREA_SIZE)
+    stype = np.random.choice(sensor_types)
+    nodes[i] = {'pos': (rx, ry), 'type': stype, 'battery': 100.0, 'val': 0, 'active': True}
+
+# Başlangıç mesajı
+log_listesi.append(f"[{datetime.now().strftime('%H:%M:%S')}] [SİSTEM] WSN Ağı Başlatıldı. Toplam Cihaz: {len(nodes)}")
+
+# --- 2. GÖRSELLEŞTİRME EKRAN BÖLMELERİ (GRIDSPEC) ---
+fig = plt.figure(figsize=(15, 8))
+fig.canvas.manager.set_window_title('Taktiksel WSN Dashboard (Python)')
+fig.patch.set_facecolor('#121212') 
+
+# Ekranı bölme: Sol taraf harita (daha geniş), Sağ taraf iki satır (üst pil, alt loglar)
+gs = gridspec.GridSpec(2, 2, width_ratios=[2.2, 1], height_ratios=[1, 1])
+
+ax_map = fig.add_subplot(gs[:, 0])    # Sol sütun (tam boy)
+ax_bat = fig.add_subplot(gs[0, 1])    # Sağ üst sütun
+ax_log = fig.add_subplot(gs[1, 1])    # Sağ alt sütun
+
+# --- 3. CANLI GÜNCELLEME DÖNGÜSÜ ---
+def update(frame):
+    su_an = datetime.now().strftime('%H:%M:%S')
+    
+    ax_map.clear()
+    ax_bat.clear()
+    ax_log.clear()
+    
+    # Arka planlar
+    ax_map.set_facecolor('#1e301e') # Askeri yeşil
+    ax_bat.set_facecolor('#1a1a1a')
+    ax_log.set_facecolor('#0a0a0a') # Loglar için daha siyah bir arka plan
+    
+    G = nx.Graph()
+    colors, sizes = [], []
+    labels = {}
+    
+    # 1. Veri ve Pil Güncellemesi
+    for nid, data in nodes.items():
+        if data['active']:
+            if nid != 1:
+                # Olay değişimi (%30 ihtimalle)
+                if np.random.rand() < 0.3:
+                    data['val'] = np.random.poisson(1.8)
+                
+                onceki_pil = data['battery']
+                
+                # Pil Tüketimi ve Log Oluşturma
+                if data['val'] > 4:
+                    data['battery'] -= 4.0   
+                    log_listesi.append(f"[{su_an}] [ACİL] ID:{nid} -> Gateway'e acil durum iletiyor!")
+                elif data['val'] >= 3:
+                    data['battery'] -= 2.0   
+                    log_listesi.append(f"[{su_an}] [UYARI] ID:{nid} -> Anomali verisi iletiyor.")
+                else:
+                    data['battery'] -= 0.5   
+                
+                # Ölüm Kontrolü
+                if data['battery'] <= 0 and onceki_pil > 0:
+                    data['battery'] = 0
+                    data['active'] = False
+                    data['val'] = 0
+                    log_listesi.append(f"[{su_an}] [SİSTEM] !!! ID:{nid} PİLİ BİTTİ, KOPTU !!!")
+            
+            G.add_node(nid, pos=data['pos'])
+            labels[nid] = f"ID:{nid}\n{data['val']}"
+            
+            if nid == 1:
+                colors.append('white')
+                sizes.append(600)
+                labels[nid] = "GATEWAY"
+            else:
+                sizes.append(400)
+                if data['val'] <= 2:
+                    colors.append('#32ff32')
+                elif data['val'] in [3, 4]:
+                    colors.append('#ffd700')
+                else:
+                    colors.append('#ff3232')
+    
+    # İletişim Hatları
+    edge_colors, edge_widths = [], []
+    for nid, data in nodes.items():
+        if data['active'] and nid != 1 and data['val'] > 2:
+            G.add_edge(nid, 1) 
+            if data['val'] > 4:
+                edge_colors.append('#ff3232') 
+                edge_widths.append(3.0)
+            else:
+                edge_colors.append('#ffd700') 
+                edge_widths.append(1.5)
+
+    pos = nx.get_node_attributes(G, 'pos')
+    nx.draw_networkx_nodes(G, pos, ax=ax_map, node_color=colors, node_size=sizes, edgecolors='black')
+    nx.draw_networkx_labels(G, pos, ax=ax_map, labels=labels, font_size=8, font_weight='bold')
+    nx.draw_networkx_edges(G, pos, ax=ax_map, edge_color=edge_colors, width=edge_widths, style='dashed')
+    
+    # Harita Izgarası (Grid) ve Başlıklar
+    ax_map.set_title("CANLI AĞ TOPOLOJİSİ", color='white', fontsize=12, pad=10)
+    ax_map.set_xlim(-50, AREA_SIZE + 50)
+    ax_map.set_ylim(-50, AREA_SIZE + 50)
+    ax_map.grid(True, color='#405c40', linestyle='-', linewidth=0.5)
+    ax_map.tick_params(colors='gray')
+    
+    # --- HARİTA ÜZERİNE GERÇEK KOORDİNAT BİLGİSİ YAZDIRMA ---
+    info_text = f"📍 BÖLGE: {BOLGE_ISMI}\nGPS: {ENLEM:.4f} K, {BOYLAM:.4f} D"
+    props = dict(boxstyle='round', facecolor='black', alpha=0.7, edgecolor='gray')
+    ax_map.text(0.03, 0.97, info_text, transform=ax_map.transAxes, fontsize=11,
+                verticalalignment='top', color='white', bbox=props, fontweight='bold')
+
+    # 2. Pil Grafiği (Sağ Üst)
+    active_ids = [nid for nid, d in nodes.items() if d['active'] and nid != 1]
+    active_bats = [nodes[nid]['battery'] for nid in active_ids]
+    
+    if active_ids:
+        bars = ax_bat.bar([str(i) for i in active_ids], active_bats, color='dodgerblue')
+        for idx, bat in enumerate(active_bats):
+            if bat < 20: bars[idx].set_color('red')
+            elif bat < 50: bars[idx].set_color('orange')
+                
+        ax_bat.set_ylim(0, 100)
+        ax_bat.set_ylabel("Pil (%)", color='white')
+        ax_bat.tick_params(axis='x', colors='white', labelsize=8)
+        ax_bat.tick_params(axis='y', colors='white')
+        ax_bat.set_title("PİL SEVİYELERİ", color='white', fontsize=11)
+        ax_bat.yaxis.grid(True, linestyle='--', alpha=0.3, color='gray')
+
+    # 3. Canlı Sistem Logları (Sağ Alt)
+    # Tasarımı temiz tutmak için sağ alt panelin eksen çizgilerini gizliyoruz
+    ax_log.set_xticks([])
+    ax_log.set_yticks([])
+    for spine in ax_log.spines.values():
+        spine.set_visible(False)
+    
+    ax_log.set_title("SİSTEM BİLDİRİMLERİ", color='yellow', fontsize=11)
+    
+    # Log listesini 12 satırda tut
+    if len(log_listesi) > 12:
+        del log_listesi[0]
+        
+    log_metni = "\n".join(log_listesi)
+    ax_log.text(0.02, 0.95, log_metni, transform=ax_log.transAxes, fontsize=9,
+                verticalalignment='top', color='#32ff32', family='monospace')
+
+# Animasyon (Saniyede bir yenilenir)
+ani = animation.FuncAnimation(fig, update, interval=1000, cache_frame_data=False)
+
+plt.tight_layout()
+plt.show()
